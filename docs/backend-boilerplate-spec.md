@@ -145,6 +145,21 @@ infra
 - 글로벌 상태 / 글로벌 캐시 / 글로벌 싱글톤 금지.
 - 모듈은 자기 자신의 도메인 외부의 비즈니스 로직을 알면 안 된다.
 
+#### 3.3.4 Trivial 모듈 예외
+
+다음 조건을 **모두** 만족하는 모듈은 4계층(`domain / application / infra / interface`)을 강제하지 않고
+단순 구조(`*.module.ts` + `*.controller.ts` (+필요 시 `*.service.ts`))를 허용한다.
+
+- 비즈니스 도메인 개념이 없다 (엔티티/값 객체가 없음).
+- 영속 상태를 직접 소유하지 않는다 (자체 DB 테이블 없음).
+- 다른 모듈에서 import해 사용하는 public port를 노출하지 않는다.
+- MSA 전환 시 독립 서비스로 분리될 후보가 아니다.
+
+대표 예시: `health` (Health Check), 단순 정보성 endpoint.
+
+이외의 **모든 비즈니스 모듈**(`auth`, `users`, 향후 추가될 도메인 모듈 등)은
+예외 없이 4계층 구조를 따른다.
+
 ---
 
 ## 4. 레포 전략
@@ -158,11 +173,13 @@ infra
 ### 4.1 GitHub 브랜치 전략
 
 이 프로젝트는 **GitHub Flow**를 기본 전략으로 사용한다.
+**1인 + AI 작업**을 전제로 하므로 다인 팀용 규칙(승인 리뷰 등)은 적용하지 않는다.
 
 - `main` 브랜치는 항상 배포 가능한 상태를 유지한다.
 - `main` 브랜치는 protected branch로 설정한다.
 - `main` 직접 push를 금지하고, 모든 변경은 Pull Request를 통해 병합한다.
 - Pull Request 병합 전 GitHub Actions CI 통과를 필수로 한다.
+- **승인 리뷰는 요구하지 않는다** (1인 작업이므로 본인 PR 본인 승인은 무의미).
 - 병합 방식은 **Squash merge**를 기본으로 한다.
 - 커밋 메시지와 PR 제목은 **Conventional Commits**를 따른다.
 - 작업 브랜치는 짧게 유지하고, 기능 단위로 자주 병합한다.
@@ -201,7 +218,7 @@ chore(ci): add github actions workflow
 4. **자체 JWT Auth 골격** (`POST /auth/signup`, `POST /auth/login`, `GET /auth/me`)
 5. Swagger 문서 (`/docs`)
 6. Dockerfile + docker-compose.yaml 작성 및 로컬 빌드 성공
-7. GitHub Actions CI (lint / build) 성공
+7. GitHub Actions CI (lint / build / test) 성공
 8. GitHub Actions CD 골격 작성 (실제 서버 배포 스텝은 placeholder)
 9. `agent/` 폴더 문서 3종 작성
 
@@ -213,20 +230,11 @@ chore(ci): add github actions workflow
 backend-boilerplate/
   src/
     modules/
+      # health: trivial 모듈 예외 (3.3.4 참조) → 단순 구조 허용
       health/
         health.module.ts
-        interface/
-          controllers/
-            health.controller.ts
-        application/
-          use-cases/
-            get-health.use-case.ts
-            check-database-health.use-case.ts
-          ports/
-            database-health-checker.port.ts
-        infra/
-          database/
-            prisma-database-health-checker.ts
+        health.controller.ts
+        health.service.ts
 
       auth/
         auth.module.ts
@@ -324,18 +332,21 @@ backend-boilerplate/
     api-contract.md
 
   test/
-    (초기 MVP 단계에서는 생성하지 않는다)
-    (테스트 도입 phase 이후 src/ 구조를 동일하게 미러링한다)
+    (테스트 파일은 src/ 하위 구조와 동일한 상대 경로로 작성한다)
+    (테스트가 없는 초기 시점에는 빈 폴더로 둔다)
 
   .github/
     workflows/
       ci.yml
       deploy.yml
+    pull_request_template.md
 
   Dockerfile
   docker-compose.yaml
   .dockerignore
   .env.example
+  AGENTS.md                 # AI 에이전트 진입 문서 (Claude Code / Codex / Cursor가 자동 로드)
+  QUICKSTART.md             # 본인용 5분 시작 치트시트
   README.md
   package.json
   tsconfig.json
@@ -343,6 +354,7 @@ backend-boilerplate/
 ```
 
 > 각 비즈니스 모듈(`users`, `auth` 등)은 위와 같이 **자체 domain/application/infra/interface**를 가진다. 이는 Clean Architecture + SOLID + DDD + MSA-ready 원칙을 위해서다.
+> 단, `health`처럼 §3.3.4의 trivial 모듈 조건을 만족하는 모듈은 단순 구조를 허용한다.
 
 ---
 
@@ -535,8 +547,8 @@ curl http://localhost:3000/health
 
 - `main` 브랜치 보호를 활성화한다.
 - Pull Request 없이 `main`에 직접 push하지 않는다.
-- Pull Request 병합 전 최소 1개 이상의 승인 리뷰를 권장한다.
 - Pull Request 병합 전 `ci.yml` 통과를 필수 조건으로 설정한다.
+- **승인 리뷰는 요구하지 않는다** (1인 작업 전제).
 - stale branch는 병합 전 최신 `main` 기준으로 rebase 또는 update한다.
 - merge commit 대신 squash merge를 사용해 `main` 히스토리를 단순하게 유지한다.
 - release tag는 필요해지는 시점에 `vMAJOR.MINOR.PATCH` 형식으로 도입한다.
@@ -550,9 +562,11 @@ curl http://localhost:3000/health
 2. pnpm install
 3. lint
 4. build
+5. test (Jest --passWithNoTests)
 ```
 
-> 초기 MVP 단계에서는 테스트 작성을 필수로 하지 않으므로 CI에서도 test job을 필수 조건으로 두지 않는다. 테스트 도입 phase 이후 `pnpm test`를 CI 필수 단계로 추가한다.
+> `--passWithNoTests` 옵션 덕분에 아직 테스트가 하나도 없어도 CI는 통과한다.
+> 테스트 파일이 추가되는 순간부터 자연스럽게 통과 조건이 강해진다.
 
 ### 11.3 CD (`deploy.yml`)
 
@@ -618,9 +632,19 @@ APP_NAME="backend-boilerplate"
 
 ## 14. Agent 폴더 (필수)
 
-이 프로젝트는 AI 기반 개발을 전제로 한다. `agent/` 폴더는 **AI Agent의 작업 규칙**을 정의하는 단일 출처다.
+이 프로젝트는 AI 기반 개발을 전제로 한다.
 
-AI Agent는 작업 시작 전 반드시 아래 3개 문서를 모두 읽어야 한다.
+진입 문서는 레포 루트의 [`AGENTS.md`](../AGENTS.md)이다. Claude Code / Codex / Cursor 등 대부분의 AI 에이전트가 이 파일을 자동으로 읽는다.
+`AGENTS.md`는 핵심 규칙 요약 + 작업 루프 가이드를 담고, 상세 규칙은 `agent/` 폴더의 3개 문서로 위임한다.
+
+AI Agent는 작업 시작 전 반드시 다음 순서로 읽어야 한다.
+
+1. 레포 루트 [`AGENTS.md`](../AGENTS.md) — 핵심 규칙 요약 (Top 10), 의존성 방향, 작업 루프
+2. `agent/coding_conventions.md` — Google 기반 코드 컨벤션
+3. `agent/architecture_rules.md` — Clean Architecture + SOLID + DDD + MSA-ready
+4. `agent/testing_rules.md` — 테스트 작성 규칙
+
+본인이 로컬에서 빠르게 시작할 때는 [`QUICKSTART.md`](../QUICKSTART.md)를 사용한다.
 
 ### 14.1 `agent/coding_conventions.md`
 
@@ -689,18 +713,17 @@ AI Agent는 작업 시작 전 반드시 아래 3개 문서를 모두 읽어야 �
 포함할 내용:
 
 - 테스트 도입 전략
-  - 초기 MVP 단계에서는 기능 구현 속도를 우선한다.
-  - 초기 MVP 단계에서는 테스트 코드 작성을 필수로 하지 않는다.
-  - 의미 없는 빈 테스트 또는 형식적인 테스트 파일 생성을 금지한다.
-  - 기능이 안정화된 뒤 핵심 흐름부터 점진적으로 테스트를 추가한다.
-  - 인증, 권한, 에러 처리, DB migration, 결제/과금 등 위험도가 높은 영역은 안정화 단계부터 테스트를 필수로 한다.
+  - **개발 흐름: 기능 구현 먼저 → 동작 확인 → 같은 PR 또는 직후 PR에서 테스트 추가.**
+  - 기능 구현 단계에서 의미 없는 빈 테스트 / 형식적 테스트 파일 작성을 금지한다.
+  - 모든 use-case는 결국 테스트로 덮인다 (커버리지 목표는 안정화 단계에서 강제).
+  - 인증, 권한, 에러 처리, DB migration, 결제/과금 등 위험도가 높은 영역은 기능과 같은 PR에서 테스트를 함께 작성한다.
 - 테스트 종류
   - Unit Test (Jest)
   - Integration Test (Supertest + 실제 DB)
   - E2E Test (Jest + Supertest)
 - 파일/폴더 규칙
-  - 테스트를 작성하는 경우 모든 테스트 코드는 `test/` 폴더 아래에 작성한다.
-  - 테스트를 작성하는 경우 `test/` 하위 구조는 반드시 `src/` 하위 구조와 동일한 상대 경로를 따른다.
+  - 모든 테스트 코드는 `test/` 폴더 아래에 작성한다.
+  - `test/` 하위 구조는 반드시 `src/` 하위 구조와 동일한 상대 경로를 따른다.
   - 예: `src/modules/auth/application/use-cases/login.use-case.ts` → `test/modules/auth/application/use-cases/login.use-case.spec.ts`
   - 예: `src/common/interface/filters/http-exception.filter.ts` → `test/common/interface/filters/http-exception.filter.spec.ts`
   - Unit: `*.spec.ts`
@@ -711,7 +734,7 @@ AI Agent는 작업 시작 전 반드시 아래 3개 문서를 모두 읽어야 �
   - `describe('ClassName', ...)`, `it('should do X when Y', ...)`
   - Given-When-Then 구조 권장
 - 커버리지 목표
-  - 초기 MVP 단계에서는 커버리지 목표를 강제하지 않는다.
+  - 초기 단계에서는 커버리지 수치를 강제하지 않지만, 핵심 use-case는 작성 직후 테스트로 덮는 것을 기본으로 한다.
   - 운영 안정화 단계에서 application/use-case 계층 80% 이상을 목표로 한다.
   - interface/controller 계층은 주요 경로만 검증한다.
   - infra/persistence 계층은 integration test로 검증한다.
@@ -723,8 +746,9 @@ AI Agent는 작업 시작 전 반드시 아래 3개 문서를 모두 읽어야 �
   - Fixture / Factory 패턴 권장
   - 각 테스트는 독립적 (테스트 간 상태 공유 금지)
 - CI 정책
-  - 초기 MVP 단계에서는 `pnpm test`를 CI 필수 조건으로 두지 않는다.
-  - 테스트 도입 phase 이후에는 CI에서 모든 테스트 통과를 필수로 한다.
+  - CI는 `lint / build / test` 3단계로 운영한다.
+  - 테스트 파일이 하나도 없는 초기 시점에는 `pnpm test`가 "no tests found"로 통과해도 무방하다 (Jest `--passWithNoTests`).
+  - 테스트가 추가된 이후로는 CI에서 모든 테스트 통과를 필수로 한다.
 
 ---
 
@@ -737,8 +761,9 @@ AI Agent(Codex, Claude 등)는 다음을 지켜야 한다.
 - 수정 가능한 파일 범위를 먼저 확인
 - package.json 변경은 필요한 경우에만 수행
 - DB schema 변경 시 Prisma migration 필수
-- 초기 MVP 단계에서는 테스트 코드 작성을 필수로 하지 않고 기능 구현을 우선
-- 테스트를 작성하는 경우 `test/` 아래에 `src/`와 동일한 상대 경로 구조로 작성
+- 기능 구현이 먼저, 테스트는 같은 PR 또는 직후 PR에서 추가
+- 의미 없는 빈 테스트 / 형식적 테스트 파일 생성 금지
+- 테스트는 반드시 `test/` 아래에 `src/`와 동일한 상대 경로 구조로 작성
 - Controller에 비즈니스 로직 작성 금지
 - 유스케이스 로직은 `application/use-cases`에 작성
 - repository/external dependency 계약은 `application/ports`에 작성
@@ -765,7 +790,7 @@ AI Agent(Codex, Claude 등)는 다음을 지켜야 한다.
 - 프론트에서 Supabase 직접 접근하는 코드 작성 금지
 - Supabase service_role key를 프론트에 노출하는 구조 금지
 - Controller에 비즈니스 로직 작성 금지
-- 단순 `Controller → Service → Repository` 구조 사용 금지
+- 비즈니스 모듈에서 단순 `Controller → Service → Repository` 구조 사용 금지 (단, §3.3.4 trivial 모듈은 예외)
 - `domain` 또는 `application`에서 Prisma 직접 호출 금지
 - Prisma 직접 호출은 `infra/persistence` 외부에서 금지
 - 모듈 간 internal 파일(`domain`, `infra`, 내부 DTO 등) 직접 import 금지
@@ -820,7 +845,7 @@ AI Agent(Codex, Claude 등)는 다음을 지켜야 한다.
 
 ### Phase 5. GitHub Actions
 
-1. `ci.yml` (lint / build)
+1. `ci.yml` (lint / build / test) — Jest `--passWithNoTests`로 시작
 2. `deploy.yml` 골격 (build → GHCR push까지)
 3. 실 서버 SSH 스텝은 placeholder
 
@@ -838,12 +863,15 @@ AI Agent(Codex, Claude 등)는 다음을 지켜야 한다.
 3. `docs/decisions.md`
 4. `docs/api-contract.md`
 
-### Phase 8. 테스트 도입 (초기 MVP 이후)
+### Phase 8. 테스트 강화
 
-1. 핵심 API smoke/e2e 테스트 작성 (`GET /health`, `GET /health/db`, `POST /auth/signup`, `POST /auth/login`, `GET /auth/me`)
-2. 인증/권한/에러 처리 use-case unit test 작성
-3. Prisma persistence integration test 작성
-4. CI에 `pnpm test` 필수 단계 추가
+테스트는 **각 기능 PR 직후** 또는 **같은 PR 안에서** 추가하는 것이 기본이다.
+Phase 8은 별도 단계라기보다 "이 시점까지 누적된 테스트를 점검하고, 강제 조건을 끌어올리는 마일스톤"이다.
+
+1. 핵심 API smoke/e2e 테스트 보강 (`GET /health`, `GET /health/db`, `POST /auth/signup`, `POST /auth/login`, `GET /auth/me`)
+2. 인증/권한/에러 처리 use-case unit test 보강
+3. Prisma persistence integration test 보강
+4. CI에서 `--passWithNoTests`를 제거하고, 테스트 누락을 실패로 간주하도록 강제 조건 강화
 5. 안정화 단계에서 application/use-case 계층 80% 이상 커버리지 목표 적용
 
 ---
@@ -854,15 +882,16 @@ AI Agent(Codex, Claude 등)는 다음을 지켜야 한다.
 - pnpm install 성공
 - pnpm build 성공
 - pnpm lint 성공
+- pnpm test 성공 (테스트가 0개여도 --passWithNoTests로 통과)
 - GET /health 정상 응답
 - GET /health/db 정상 응답 (Supabase Cloud 연결 확인)
 - POST /auth/signup / POST /auth/login / GET /auth/me 정상 동작
 - Swagger /docs 접근 가능
 - docker build 성공
 - docker compose up 으로 로컬 기동 성공
-- GitHub Actions CI 통과
+- GitHub Actions CI 통과 (lint / build / test)
 - GitHub Actions CD 골격 작성 완료
-- 초기 MVP 단계에서는 테스트 코드 작성 완료를 필수 완료 기준으로 보지 않음
+- 핵심 use-case에 대한 테스트는 Phase 8까지 점진적으로 추가 (1차 완료 기준에서 모든 테스트 작성을 강제하지는 않음)
 - agent/ 3개 문서 작성 완료
 - README 작성 완료
 ```
@@ -900,8 +929,9 @@ docker run --env-file .env -p 3000:3000 backend-boilerplate
 ```txt
 - 프로젝트 목적
 - 기술 스택
-- 아키텍처 (MSA-ready Modular Monolith) 요약
-- 로컬 실행 방법
+- 아키텍처 (Clean Architecture 기반 MSA-ready Modular Monolith) 요약
+- 빠른 시작 → QUICKSTART.md 링크
+- 로컬 실행 방법 (요약)
 - 환경변수 설정 방법
 - Prisma migration 방법
 - Health check API
@@ -910,7 +940,8 @@ docker run --env-file .env -p 3000:3000 backend-boilerplate
 - Docker build / run 방법
 - GitHub Actions secrets 설명
 - 클라우드 서버 배포 개요 (TBD 명시, 상세 절차는 `docs/deployment.md` 참조)
-- agent/ 문서 사용법
+- AI 에이전트 사용 안내 → AGENTS.md 링크 (Claude Code / Codex / Cursor 자동 로드)
+- agent/ 폴더 3개 문서 사용법
 ```
 
 ---

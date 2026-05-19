@@ -625,11 +625,33 @@ GitHub repository 설정도 확인한다.
 
 ---
 
-## 16. 서버가 GHCR private image를 pull하게 만들기
+## 16. 서버가 GHCR image를 pull하게 만들기
 
-GHCR package가 public이면 서버에서 별도 login 없이 pull할 수 있다.
+### 16.1 권장: GHCR image를 public으로 둔다
 
-하지만 private image라면 서버에서 GHCR login이 필요하다.
+**1인 프로젝트는 GHCR package를 public으로 두는 것을 권장한다.**
+
+- 소스 코드는 어차피 GitHub repository에 있다. 이미지를 public으로 두는 것이 보안상 큰 차이를 만들지 않는다.
+- public이면 서버는 별도 login 없이 바로 pull 할 수 있다 (이 문서의 단계가 절반으로 줄어든다).
+- 단, 이미지에 secret이 절대 들어가지 않도록 한다 (Dockerfile에 `JWT_SECRET`, `DATABASE_URL` 등을 `ARG`/`ENV`로 굽지 않는다. 환경변수는 런타임 `.env`로만 주입한다).
+
+GHCR package를 public으로 만드는 법 (최초 1회):
+
+1. GitHub repository → 우측의 `Packages` 섹션에서 image 이름 클릭
+   - 또는 `https://github.com/<owner>/<repo>/pkgs/container/<image-name>` 직접 접속
+2. 우측의 `Package settings` 클릭
+3. 페이지 하단 `Danger Zone` → `Change visibility` 클릭
+4. `Public` 선택 후 확인 입력
+
+이후 서버에서는 다음 명령으로 바로 pull 된다.
+
+```bash
+docker pull ghcr.io/my-github-id/backend-boilerplate:latest
+```
+
+### 16.2 (선택) image를 private으로 유지하는 경우
+
+private을 유지하려면 서버에서 GHCR login이 필요하다. 이 절은 선택 사항이다.
 
 GitHub에서 read token 만들기:
 
@@ -666,6 +688,7 @@ Login Succeeded
 ```txt
 token은 다시 볼 수 없다.
 분실하면 새로 만들고 서버에서 docker login을 다시 한다.
+token expiration이 오면 다시 재발급해야 한다 (운영 비용 ↑).
 ```
 
 ---
@@ -781,9 +804,10 @@ docker pull ghcr.io/my-github-id/backend-boilerplate:latest
 
 ```txt
 1. GHCR package가 private인지 확인
-2. 서버에서 docker login ghcr.io를 했는지 확인
-3. GitHub PAT에 read:packages 권한이 있는지 확인
-4. owner/image 이름이 정확한지 확인
+   → 1인 프로젝트라면 16.1에 따라 public으로 바꾸는 것이 가장 단순한 해결
+2. private 유지가 필요하다면 서버에서 docker login ghcr.io를 했는지 확인
+3. PAT를 사용 중이라면 read:packages 권한이 있는지, 만료되지 않았는지 확인
+4. owner/image 이름이 정확한지, 대소문자가 맞는지 확인
 ```
 
 ### 19.4 포트 확인
@@ -874,7 +898,255 @@ Supabase Cloud Postgres
 
 ---
 
-## 22. 참고 공식 문서
+## 22. Supabase 연결 트러블슈팅
+
+Supabase Postgres는 연결 옵션이 여러 가지라 처음 연결할 때 헤매는 일이 잦다. 아래는 자주 만나는 증상과 처방이다.
+
+### 22.1 connection string 종류 구분
+
+Supabase Dashboard → `Connect` 메뉴에서 보이는 connection string은 크게 3종류다.
+
+```txt
+Direct connection
+  형식: postgres://postgres:[PASSWORD]@db.<PROJECT_REF>.supabase.co:5432/postgres
+  특징: 일부 환경(특히 IPv4-only VPS, GitHub Actions 일부 러너)에서 연결 실패.
+        Supabase의 db.* 호스트는 IPv6만 응답하는 경우가 있다.
+  용도: 로컬 개발 / Prisma migration에서 direct가 필요할 때.
+
+Session pooler (Supavisor, port 5432)
+  형식: postgresql://postgres.<PROJECT_REF>:[PASSWORD]@aws-0-<REGION>.pooler.supabase.com:5432/postgres
+  특징: IPv4로 안정적으로 접속. session 모드라 prepared statement 사용 가능.
+  용도: NestJS 같은 서버 앱의 기본 DATABASE_URL.
+
+Transaction pooler (Supavisor, port 6543)
+  형식: postgresql://postgres.<PROJECT_REF>:[PASSWORD]@aws-0-<REGION>.pooler.supabase.com:6543/postgres
+  특징: transaction 모드. prepared statement / advisory lock 등이 동작하지 않는다.
+        Prisma migration이 동작하지 않을 수 있다.
+  용도: serverless / 단발성 쿼리.
+```
+
+### 22.2 권장 조합 (이 프로젝트 기본)
+
+```env
+# 런타임용 — Session pooler (5432)
+DATABASE_URL="postgresql://postgres.<PROJECT_REF>:<PASSWORD>@aws-0-<REGION>.pooler.supabase.com:5432/postgres?schema=public"
+
+# Prisma migration용 — Direct (5432, db.* 호스트)
+DIRECT_URL="postgresql://postgres:<PASSWORD>@db.<PROJECT_REF>.supabase.co:5432/postgres?schema=public"
+```
+
+`schema.prisma`:
+
+```prisma
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+```
+
+> 서버가 IPv6를 지원하지 않아 `DIRECT_URL`을 못 쓰는 경우, 로컬에서만 `DIRECT_URL`로 migration을 돌리고 서버는 `DATABASE_URL`(pooler)로 운영하면 된다.
+
+### 22.3 자주 나는 에러와 처방
+
+```txt
+P1001  Can't reach database server
+  → 호스트가 잘못됐거나 IPv4/IPv6 문제.
+    db.*.supabase.co 가 IPv6만 응답하는 경우가 있다.
+    DATABASE_URL을 Session pooler(pooler.supabase.com)로 바꾼다.
+
+P1000  Authentication failed
+  → 비밀번호 오류. Supabase Dashboard → Project Settings → Database에서 비밀번호 재설정.
+    URL에 들어가는 비밀번호에 @, :, /, # 같은 특수문자가 있으면 percent-encoding 필요.
+
+P1010  User was denied access on the database
+  → connection string의 user 부분이 잘못됨. 보통 postgres 또는 postgres.<PROJECT_REF>.
+    pooler 사용 시 user는 반드시 postgres.<PROJECT_REF> 형태여야 한다.
+
+P3009  Migration failed to apply / advisory lock could not be acquired
+  → Transaction pooler(6543)에 migration을 돌렸을 때 발생.
+    Prisma migration은 Direct 또는 Session pooler(5432)로 실행.
+
+connect ETIMEDOUT
+  → VPS 방화벽 또는 클라우드 보안그룹의 outbound 차단.
+    Supabase IP/포트(5432, 6543) outbound 허용 확인.
+
+self signed certificate / SSL required
+  → connection string 끝에 sslmode=require 추가.
+    예: ...:5432/postgres?schema=public&sslmode=require
+
+prepared statement "..." already exists
+  → Transaction pooler(6543)에 prepared statement 사용하는 코드가 붙음.
+    DATABASE_URL을 Session pooler(5432)로 바꾸거나
+    URL에 ?pgbouncer=true 옵션 추가 후 Prisma가 prepared statement를 비활성화하도록 한다.
+```
+
+### 22.4 빠른 자가 진단
+
+```bash
+# 1) DNS 해석
+nslookup db.<PROJECT_REF>.supabase.co
+nslookup aws-0-<REGION>.pooler.supabase.com
+
+# 2) 포트 접근
+nc -vz aws-0-<REGION>.pooler.supabase.com 5432
+
+# 3) psql 직접 연결 (서버에 psql이 있다면)
+psql "postgresql://postgres.<PROJECT_REF>:<PASSWORD>@aws-0-<REGION>.pooler.supabase.com:5432/postgres?sslmode=require"
+```
+
+세 명령이 모두 성공하면 connection string 자체는 정상이다. 그래도 앱에서 실패하면 Prisma schema의 `directUrl` 설정이나 환경변수 주입(`.env` 위치, docker `env_file`)을 의심한다.
+
+---
+
+## 23. 환경 분리 전략 (dev / prod)
+
+1인 프로젝트라도 **로컬에서 prod DB를 건드리는 사고**는 무조건 막아야 한다. 비용은 작은데 효과가 크다.
+
+### 23.1 Supabase 프로젝트 2개 운영
+
+```txt
+backend-boilerplate-dev    로컬/개발용
+backend-boilerplate-prod   배포 서버용
+```
+
+- Supabase Dashboard에서 프로젝트를 2개 만든다.
+- 각 프로젝트의 connection string은 절대 섞이지 않게 password manager에 라벨링한다.
+- Free plan에서도 2개 운영이 가능하므로 비용 부담이 없다.
+
+### 23.2 환경변수 파일 분리
+
+```txt
+.env.example      커밋함. 자리 표시자만.
+.env              로컬 개발용. DATABASE_URL은 dev 프로젝트. 커밋 금지.
+.env.production   서버에 둠. DATABASE_URL은 prod 프로젝트. 커밋 금지.
+```
+
+`.gitignore`:
+
+```txt
+.env
+.env.*
+!.env.example
+```
+
+`package.json` script 예시:
+
+```json
+{
+  "scripts": {
+    "start:dev": "nest start --watch",
+    "prisma:migrate:dev": "dotenv -e .env -- prisma migrate dev",
+    "prisma:migrate:deploy": "dotenv -e .env.production -- prisma migrate deploy"
+  }
+}
+```
+
+> 핵심: 로컬에서 prod URL이 들어 있는 `.env.production`을 절대 `.env`로 복사해 쓰지 않는다.
+> migration 명령은 환경 파일을 명시적으로 지정한다.
+
+### 23.3 로컬에서 prod 사고를 막는 추가 방어선
+
+- prod Supabase 비밀번호는 password manager에만 두고, 로컬 `.env`에 절대 넣지 않는다.
+- prod migration은 가능하면 **서버에서 직접** 실행한다 (`docker compose exec api pnpm prisma migrate deploy`).
+- 부득이하게 로컬에서 prod에 접속해야 할 때는 명령 실행 직전 `echo $DATABASE_URL`로 한 번 확인한다.
+- 운영 안정화 단계에서는 Supabase Dashboard → Database → Network Restrictions로 prod DB IP 화이트리스트를 적용한다 (로컬 IP 차단).
+
+### 23.4 GitHub Secrets는 prod 기준
+
+`.github/workflows/deploy.yml`에서 사용하는 `DATABASE_URL`, `JWT_SECRET`은 **prod 값**이다.
+dev 값은 GitHub Secrets에 절대 넣지 않는다 (실수로 CI에서 prod에 영향을 주거나, dev 비밀이 노출되는 것을 막기 위해).
+
+---
+
+## 24. 롤백 / 응급조치 1페이지
+
+배포가 망가졌을 때 1분 안에 복구하기 위한 절차다. 1인 oncall 기준.
+
+### 24.1 가장 빠른 롤백: 이전 image로 되돌리기
+
+GHCR에는 push할 때마다 image가 누적된다. 직전 정상 image로 즉시 되돌릴 수 있다.
+
+```bash
+# 서버에 SSH 접속
+cd /opt/backend-boilerplate
+
+# 현재 떠 있는 image 확인
+docker ps --format "{{.Image}}"
+# 예: ghcr.io/my-github-id/backend-boilerplate:latest
+
+# 직전 정상 SHA 또는 tag 확인 (GHCR 웹에서 확인하거나 로컬 history)
+docker images ghcr.io/my-github-id/backend-boilerplate --format "{{.Tag}}\t{{.CreatedSince}}"
+
+# docker-compose.yaml의 image tag를 직전 정상 tag로 수정
+nano docker-compose.yaml
+# image: ghcr.io/my-github-id/backend-boilerplate:<PREVIOUS_TAG>
+
+# 재기동
+docker compose pull
+docker compose up -d
+
+# health 확인
+curl http://localhost:3000/health
+```
+
+### 24.2 image tagging 권장
+
+`latest` 하나만 쓰면 롤백이 어렵다. CI에서 다음 두 tag를 함께 push한다.
+
+```txt
+ghcr.io/<owner>/<image>:latest          항상 최신
+ghcr.io/<owner>/<image>:<commit-sha>    영구 식별자 (롤백용)
+```
+
+GitHub Actions에서 `${{ github.sha }}`를 tag로 함께 push하면 된다.
+
+### 24.3 상황별 응급조치
+
+```txt
+[증상] 서버는 살아 있지만 /health 가 5xx
+  1. docker compose logs -f api          앱 에러 즉시 확인
+  2. .env가 사라졌거나 손상되지 않았는지 확인
+  3. Supabase 장애 페이지 확인: https://status.supabase.com
+  4. 직전 image로 롤백 (24.1)
+
+[증상] 컨테이너가 계속 재시작
+  1. docker compose logs --tail=200 api
+  2. 보통 DATABASE_URL / JWT_SECRET 누락 또는 잘못된 값
+  3. .env 수정 후 docker compose up -d
+
+[증상] /health 는 OK인데 /health/db 가 실패
+  1. Supabase Dashboard에서 프로젝트가 paused 되지 않았는지 확인 (Free plan은 7일 미사용 시 자동 일시 정지)
+  2. 22장 트러블슈팅 참고 (특히 pooler 호스트 / IPv6)
+  3. Prisma migration 미적용 가능성 확인
+
+[증상] 외부에서 접근 불가, 서버 내부에서는 OK
+  1. UFW: sudo ufw status
+  2. 클라우드 보안그룹 inbound 3000(또는 80/443) 확인
+  3. 도메인 사용 중이라면 DNS 캐시 / A record 확인
+
+[증상] image pull 실패
+  1. GHCR package가 public인지 확인 (16.1)
+  2. owner/image 이름 대소문자 확인 (소문자 권장)
+  3. CI에서 image push가 실제로 성공했는지 GitHub Actions 로그 확인
+
+[증상] 디스크 가득 참
+  1. df -h
+  2. docker system df
+  3. 안 쓰는 image 정리: docker image prune -af
+  4. 안 쓰는 컨테이너/볼륨 정리: docker container prune -f && docker volume prune -f
+```
+
+### 24.4 사전 예방 권장
+
+- 배포 직후 매번 `/health`, `/health/db` 두 곳을 curl로 확인하는 습관.
+- 서버에 `docker compose logs --tail=100 -f api`를 잠시 띄워두고 첫 트래픽을 본다.
+- 주요 환경변수(`DATABASE_URL`, `JWT_SECRET`)는 password manager에 백업.
+- `docker-compose.yaml` 파일 자체는 별도 백업해 두거나 dotfiles repo에 보관 (서버 분실 시 복구용).
+
+---
+
+## 25. 참고 공식 문서
 
 - GitHub Container Registry: https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry
 - GitHub Actions에서 Docker image publish: https://docs.github.com/en/actions/how-tos/use-cases-and-examples/publishing-packages/publishing-docker-images
@@ -882,3 +1154,4 @@ Supabase Cloud Postgres
 - Docker Engine on Ubuntu: https://docs.docker.com/engine/install/ubuntu/
 - Supabase connection strings: https://supabase.com/docs/reference/postgres/connection-strings
 - Supabase + Prisma: https://supabase.com/docs/guides/database/prisma
+- Supabase status: https://status.supabase.com
