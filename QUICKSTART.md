@@ -49,7 +49,93 @@ curl http://localhost:3000/health/db
 
 ---
 
-## 2. 새 기능 추가할 때 ▶
+## 2. 로컬 실행과 Docker 실행 차이 ▶
+
+이 프로젝트에서 서버를 켜는 방법은 크게 2가지다. 둘 다 같은 NestJS API를 실행하지만, **어디에서 실행하느냐**가 다르다.
+
+### 2.1 개발할 때: 내 PC의 Node.js로 바로 실행
+
+```bash
+pnpm start:dev
+```
+
+Windows PowerShell에서 `pnpm` 실행 정책 오류가 나면 다음처럼 실행한다.
+
+```powershell
+pnpm.cmd run start:dev
+```
+
+의미:
+
+```txt
+내 PC에 설치된 Node.js가 NestJS 앱을 직접 실행한다.
+코드를 수정하면 watch mode로 자동 재시작된다.
+일상적인 개발 중에는 이 방식을 기본으로 쓴다.
+```
+
+확인:
+
+```bash
+curl http://localhost:3000/health
+```
+
+Swagger:
+
+```txt
+http://localhost:3000/docs
+```
+
+### 2.2 배포처럼 확인할 때: Docker 컨테이너로 실행
+
+```bash
+docker compose up --build
+```
+
+의미:
+
+```txt
+Docker가 이 프로젝트를 이미지로 빌드한다.
+그 이미지로 컨테이너를 띄운다.
+실제 배포 서버에서 뜨는 방식과 더 비슷하다.
+```
+
+Docker는 **자동으로 뜨지 않는다.** 위 명령을 직접 실행할 때만 컨테이너가 뜬다.
+
+### 2.3 언제 무엇을 쓰나
+
+```txt
+코드 작성/수정 중:
+  pnpm start:dev
+
+Windows PowerShell에서 pnpm.ps1 실행 오류가 날 때:
+  pnpm.cmd run start:dev
+
+배포 전에 Docker 패키징이 잘 되는지 확인:
+  docker compose up --build
+
+배포 서버:
+  docker compose pull
+  docker compose up -d
+```
+
+주의:
+
+```txt
+pnpm start:dev 와 docker compose up --build 를 동시에 켜면 둘 다 3000 포트를 쓰려고 해서 충돌할 수 있다.
+로컬에서는 한 번에 하나만 켠다.
+```
+
+중요:
+
+```txt
+Supabase는 Docker로 뜨지 않는다.
+이 프로젝트의 Docker는 NestJS API 서버만 띄운다.
+DB는 항상 Supabase Cloud에 연결한다.
+```
+
+---
+
+## 3. 새 기능 추가할 때 ▶
 
 ```bash
 # 1) 브랜치
@@ -80,7 +166,7 @@ gh pr create --fill
 
 ---
 
-## 3. 환경변수 추가했을 때 ▶
+## 4. 환경변수 추가했을 때 ▶
 
 3곳을 동시에 손댄다. 한 곳이라도 빠지면 사고 난다.
 
@@ -90,7 +176,7 @@ gh pr create --fill
 
 ---
 
-## 4. DB schema 변경할 때 ▶
+## 5. DB schema 변경할 때 ▶
 
 ```bash
 # 1) prisma/schema.prisma 수정
@@ -112,7 +198,7 @@ docker compose exec api pnpm prisma migrate deploy
 
 ---
 
-## 5. 첫 배포 (최초 1회) ✓
+## 6. 첫 배포 (최초 1회) ✓
 
 상세 절차는 [docs/deployment.md](docs/deployment.md). 핵심 체크리스트만 옮기면:
 
@@ -128,7 +214,7 @@ docker compose exec api pnpm prisma migrate deploy
 
 ---
 
-## 6. 매 배포 후 ▶
+## 7. 매 배포 후 ▶
 
 ```bash
 # 1) /health, /health/db 확인
@@ -143,13 +229,16 @@ ssh deploy@<SERVER_HOST> 'cd /opt/backend-boilerplate && docker compose logs --t
 
 ---
 
-## 7. 자주 쓰는 명령
+## 8. 자주 쓰는 명령
 
 | 목적 | 명령 |
 |---|---|
 | 로컬 기동 | `pnpm start:dev` |
+| Windows PowerShell 로컬 기동 | `pnpm.cmd run start:dev` |
 | lint+build+test | `pnpm lint && pnpm build && pnpm test` |
+| Windows PowerShell lint+build+test | `pnpm.cmd run lint; pnpm.cmd run build; pnpm.cmd run test` |
 | Prisma Studio | `pnpm prisma studio` |
+| Docker Compose 실행 | `docker compose up --build` |
 | Docker 로컬 빌드 | `docker build -t backend-boilerplate .` |
 | Docker 로컬 실행 | `docker run --env-file .env -p 3000:3000 backend-boilerplate` |
 | 서버 로그 | `ssh deploy@<HOST> 'cd /opt/backend-boilerplate && docker compose logs -f api'` |
@@ -158,7 +247,7 @@ ssh deploy@<SERVER_HOST> 'cd /opt/backend-boilerplate && docker compose logs --t
 
 ---
 
-## 8. 막혔을 때 1차 점검 순서
+## 9. 막혔을 때 1차 점검 순서
 
 1. `/health` 200 → 앱 자체는 산다
 2. `/health/db` 200 → DB 연결도 산다
